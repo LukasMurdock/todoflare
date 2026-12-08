@@ -34,3 +34,4 @@ Rules:
 | [0017](0017-verified-passkeys-and-recent-credential-changes.md) | Passkeys must be user-verified; credential changes need a recent sign-in | Accepted |
 | [0018](0018-passkeys-name-their-account.md) | Passkeys name their account to password managers | Accepted |
 | [0019](0019-agent-credentials-need-recent-sign-in.md) | Agent connections and grants need a recent sign-in | Accepted |
+| [0020](0020-agent-skills-resources-and-oauth-revocation.md) | Agent Skills, MCP resources/prompts, ARD catalog, DoH CIMD screening, and RFC 7009 revocation | Accepted |

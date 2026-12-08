@@ -40,6 +40,8 @@ export function authorizationServerMetadata(origin: string) {
 		issuer: origin,
 		authorization_endpoint: `${origin}${OAUTH_AUTHORIZE_PAGE_PATH}`,
 		token_endpoint: `${origin}${API_ROUTES.oauthToken.path}`,
+		revocation_endpoint: `${origin}${API_ROUTES.oauthRevoke.path}`,
+		revocation_endpoint_auth_methods_supported: ["none"],
 		registration_endpoint: `${origin}${API_ROUTES.oauthRegister.path}`,
 		response_types_supported: ["code"],
 		response_modes_supported: ["query"],
@@ -175,14 +177,49 @@ export function supportsPublicClientAuth(document: { token_endpoint_auth_method?
 	return !document.token_endpoint_auth_method || document.token_endpoint_auth_method === "none";
 }
 
-/** A client_id that names a metadata document: HTTPS with a path. */
+/** A client_id that names a metadata document: HTTPS with a path and default port. */
 export function isMetadataClientId(clientId: string): boolean {
 	try {
 		const url = new URL(clientId);
-		return url.protocol === "https:" && url.pathname.length > 1 && !url.hash && !url.username && !url.password;
+		return url.protocol === "https:" && !url.port && url.pathname.length > 1 && !url.hash && !url.username && !url.password;
 	} catch {
 		return false;
 	}
+}
+
+/** True when a resolved IPv4 or IPv6 address is non-public (loopback, private, link-local, CGNAT, reserved). */
+export function isForbiddenIpAddress(address: string): boolean {
+	const raw = address.trim().toLowerCase().replaceAll(/^\[|\]$/g, "");
+	const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(raw);
+	if (v4) {
+		const octets = [Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4])];
+		if (octets.some((octet) => octet > 255)) {return true;}
+		const [a, b] = octets;
+		return (
+			a === 0 ||
+			a === 10 ||
+			a === 127 ||
+			(a === 169 && b === 254) ||
+			(a === 172 && b >= 16 && b <= 31) ||
+			(a === 192 && b === 168) ||
+			(a === 100 && b >= 64 && b <= 127) ||
+			(a === 198 && (b === 18 || b === 19)) ||
+			a >= 224
+		);
+	}
+	if (!raw.includes(":")) {return true;}
+	// Reject unspecified, loopback, IPv4-mapped/compatible, ULA (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8).
+	if (raw === "::" || raw === "::1") {return true;}
+	const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(raw);
+	if (mapped?.[1]) {return isForbiddenIpAddress(mapped[1]);}
+	const firstSegment = raw.split(":")[0] || "0";
+	const head = Number.parseInt(firstSegment, 16);
+	if (Number.isNaN(head)) {return true;}
+	if (head === 0) {return true;}
+	if ((head & 0xfe_00) === 0xfc_00) {return true;}
+	if ((head & 0xff_c0) === 0xfe_80) {return true;}
+	if ((head & 0xff_00) === 0xff_00) {return true;}
+	return false;
 }
 
 /**
@@ -192,21 +229,64 @@ export function isMetadataClientId(clientId: string): boolean {
  * local development and under any future network configuration.
  */
 function isForbiddenMetadataHost(hostname: string): boolean {
-	const host = hostname.toLowerCase().replaceAll(/^\[|\]$/g, "");
-	if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {return true;}
+	const host = hostname.toLowerCase().replaceAll(/^\[|\]$/g, "").replace(/\.$/, "");
+	if (
+		host === "localhost" ||
+		host.endsWith(".localhost") ||
+		host.endsWith(".local") ||
+		host.endsWith(".internal") ||
+		host.endsWith(".test")
+	) {return true;}
 	if (!host.includes(".") && !host.includes(":")) {return true;}
-	const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-	if (v4) {
-		const [a, b] = [Number(v4[1]), Number(v4[2])];
-		return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-	}
-	// Any IPv6 literal: none is a legitimate place to host client metadata.
-	return host.includes(":");
+	if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) {return true;}
+	return false;
 }
 
 export type ClientLookup = { ok: true; client: OAuthClient } | { ok: false; description: string };
 
 export type MetadataFetcher = (url: string, init: RequestInit) => Promise<Response>;
+
+interface DnsJsonResponse {
+	Status?: number;
+	Answer?: Array<{ type: number; data: string }>;
+}
+
+/**
+ * Wraps fetch with a Cloudflare DoH A + AAAA preflight so hostnames that
+ * resolve to reserved or mixed private/public addresses fail closed.
+ */
+export function createDnsScreenedMetadataFetcher(
+	baseFetch: MetadataFetcher = (url, init) => fetch(url, init),
+): MetadataFetcher {
+	return async (url, init) => {
+		const parsed = new URL(url);
+		if (parsed.protocol !== "https:" || parsed.port || isForbiddenMetadataHost(parsed.hostname)) {
+			throw new TypeError("Client metadata requires a public HTTPS hostname and default port");
+		}
+		const signal = init.signal ?? undefined;
+		const dnsInit: RequestInit = { headers: { Accept: "application/dns-json" }, redirect: "manual" };
+		if (signal) {dnsInit.signal = signal;}
+		const answers = await Promise.all(
+			["A", "AAAA"].map(async (type) => {
+				const resolver = new URL("https://cloudflare-dns.com/dns-query");
+				resolver.searchParams.set("name", parsed.hostname);
+				resolver.searchParams.set("type", type);
+				const response = await baseFetch(resolver.toString(), dnsInit);
+				if (!response.ok) {throw new Error("Public DNS lookup failed");}
+				const body = await response.json<DnsJsonResponse>();
+				if (body.Status !== 0) {throw new Error("Client metadata hostname did not resolve");}
+				return (body.Answer ?? []).filter((record) => record.type === 1 || record.type === 28);
+			}),
+		);
+		const records = answers.flat();
+		if (records.length === 0 || records.some((record) => isForbiddenIpAddress(record.data))) {
+			throw new TypeError("Client metadata hostname resolved to a reserved address");
+		}
+		const metadataInit: RequestInit = { headers: { Accept: "application/json" }, redirect: "manual" };
+		if (signal) {metadataInit.signal = signal;}
+		return baseFetch(url, metadataInit);
+	};
+}
 
 async function fetchMetadataDocument(clientId: string, fetcher: MetadataFetcher): Promise<ClientLookup> {
 	if (isForbiddenMetadataHost(new URL(clientId).hostname)) {return { ok: false, description: "Client metadata host is not allowed" };}

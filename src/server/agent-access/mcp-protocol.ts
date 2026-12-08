@@ -144,6 +144,13 @@ export function validateModernRequest(
 		const name = decodeHeaderValue(rawName);
 		if (name === null) {return mismatch("Mcp-Name header is not valid base64 UTF-8");}
 		if (name !== message.params?.name) {return mismatch(`Mcp-Name header '${name}' does not match body value '${String(message.params?.name)}'`);}
+	} else if (message.method === "prompts/get") {
+		const rawName = headers.get("Mcp-Name");
+		if (rawName !== null) {
+			const name = decodeHeaderValue(rawName);
+			if (name === null) {return mismatch("Mcp-Name header is not valid base64 UTF-8");}
+			if (name !== message.params?.name) {return mismatch(`Mcp-Name header '${name}' does not match body value '${String(message.params?.name)}'`);}
+		}
 	}
 	return { ok: true, protocolVersion };
 }

@@ -14,6 +14,7 @@ import {
 	authorizationRedirect,
 	authorizationServerMetadata,
 	clientRegistrationSchema,
+	createDnsScreenedMetadataFetcher,
 	isLoopbackRedirect,
 	isOwnResource,
 	oauthClients,
@@ -28,7 +29,7 @@ const NO_STORE = { "Cache-Control": "no-store", Pragma: "no-cache" };
 const CORS = {
 	"Access-Control-Allow-Origin": "*",
 	"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-	"Access-Control-Allow-Headers": "Content-Type, Authorization, MCP-Protocol-Version",
+	"Access-Control-Allow-Headers": "Content-Type, Authorization, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
 	"Access-Control-Max-Age": "86400",
 };
 
@@ -36,16 +37,21 @@ function origin(c: AppContext): string {
 	return new URL(c.req.url).origin;
 }
 
-/** Client metadata documents are fetched with the Worker's own fetch. */
+/** Client metadata documents are fetched defensively with public DoH DNS screening. */
+const metadataFetch = createDnsScreenedMetadataFetcher();
 function clients(c: AppContext) {
-	return oauthClients(c.env.AUTH_DB, (url, init) => fetch(url, init));
+	return oauthClients(c.env.AUTH_DB, metadataFetch);
 }
 
 function oauthError(error: string, description: string, status = 400): Response {
 	return Response.json({ error, error_description: description }, { status, headers: { ...NO_STORE, ...CORS } });
 }
 
-async function rateLimited(c: AppContext, action: "oauth-register" | "oauth-token", config: { limit: number; windowSeconds: number }) {
+async function rateLimited(
+	c: AppContext,
+	action: "oauth-register" | "oauth-token" | "oauth-revoke",
+	config: { limit: number; windowSeconds: number },
+) {
 	if (shouldSkipRateLimit(c)) {return null;}
 	const result = await checkRateLimit(c.env.RATE_LIMIT_COORDINATOR, ipRateLimitKey(action, getClientIP(c.req.raw)), config);
 	return result.allowed ? null : oauthError("slow_down", "Too many requests", 429);
@@ -78,6 +84,7 @@ export function registerOAuthRoutes(app: App) {
 		API_ROUTES.oauthAuthorizationServer.path,
 		API_ROUTES.oauthRegister.path,
 		API_ROUTES.oauthToken.path,
+		API_ROUTES.oauthRevoke.path,
 	]) {
 		app.on("OPTIONS", path, () => new Response(null, { status: 204, headers: CORS }));
 	}
@@ -253,6 +260,30 @@ export function registerOAuthRoutes(app: App) {
 			default:
 				return oauthError("unsupported_grant_type", "Use authorization_code or refresh_token");
 		}
+	});
+
+	// RFC 7009 token revocation for OAuth public clients. Narrowing access stays
+	// allowed in read-only mode, matching interactive disconnect.
+	app.on(API_ROUTES.oauthRevoke.method, API_ROUTES.oauthRevoke.path, async (c) => {
+		if (!isAgentAccessEnabled(c.env)) {return disabled();}
+		const limited = await rateLimited(c, "oauth-revoke", RATE_LIMITS.oauthRevoke);
+		if (limited) {return limited;}
+		const contentType = c.req.header("Content-Type") ?? "";
+		let form: Record<string, string>;
+		try {
+			form = contentType.includes("application/json")
+				? await c.req.json<Record<string, string>>()
+				: Object.fromEntries(new URLSearchParams(new TextDecoder().decode(await c.req.arrayBuffer())));
+		} catch {
+			return oauthError("invalid_request", "Unreadable revocation request");
+		}
+		const field = (key: string) => (typeof form[key] === "string" ? form[key] : undefined);
+		const clientId = field("client_id");
+		if (!clientId) {return oauthError("invalid_client", "client_id is required", 401);}
+		const token = field("token");
+		if (!token) {return oauthError("invalid_request", "token is required");}
+		await agentStore(c.env.AUTH_DB).revokeByToken(token, clientId, Date.now());
+		return new Response(null, { status: 200, headers: { ...NO_STORE, ...CORS } });
 	});
 }
 

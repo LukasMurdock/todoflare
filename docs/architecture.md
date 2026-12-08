@@ -294,19 +294,31 @@ MCP client ─ POST /api/mcp, Authorization: Bearer tfa_… ─► src/server/ro
 - Every agent write goes through the column's DO, which re-checks membership
   and trash atomically with the write.
 - Undo is compare-and-revert ([0011](decisions/0011-agent-undo-compare-and-revert.md)).
-- OAuth clients (Claude.ai, ChatGPT) discover
+- OAuth clients (Claude.ai, ChatGPT, Codex, Cursor, VS Code) discover
   `/.well-known/oauth-protected-resource/api/mcp`, identify themselves with a
-  Client ID Metadata Document (or DCR), and get a code from the consent page
-  `/oauth/authorize`, where approval creates the connection and its grants
-  ([0012](decisions/0012-own-oauth-server-public-clients.md)). Details:
-  [proposals/agent-access.md](proposals/agent-access.md).
+  Client ID Metadata Document (preflighted through Cloudflare DoH A/AAAA
+  screening against reserved addresses) or DCR, get a code from the consent
+  page `/oauth/authorize` where approval creates the connection and its grants,
+  and can revoke tokens via RFC 7009 `POST /api/oauth/revoke`
+  ([0012](decisions/0012-own-oauth-server-public-clients.md),
+  [0020](decisions/0020-agent-skills-resources-and-oauth-revocation.md)).
+  Details: [proposals/agent-access.md](proposals/agent-access.md).
+- MCP serves tools, authorized resources (`todoflare://columns`,
+  `todoflare://columns/{columnId}`), prompts, and SEP-2640 Agent Skills
+  (`skills/list`, `skills/get`, `skill://todoflare/...`) across both legacy
+  (2025-*) and modern (2026-07-28) protocol eras.
 - Before connecting, agents and crawlers can find the endpoint from
-  `/llms.txt`, the MCP server card `/.well-known/mcp/server-card.json`, the
-  RFC 9727 catalog `/.well-known/api-catalog` (linked from `/` by a `Link`
-  header in `public/_headers`) and `/robots.txt`, all generated in
+  `/llms.txt`, the MCP server card (`/.well-known/mcp/server-card.json` and
+  `/api/mcp/server-card`), the ARD catalog (`/.well-known/ai-catalog.json`),
+  the Agent Skills Discovery index (`/.well-known/agent-skills/index.json` +
+  `SKILL.md`, sharing exact SHA-256 digests with SEP-2640), the RFC 9727
+  catalog (`/.well-known/api-catalog`, linked from `/` by a `Link` header in
+  `public/_headers`) and `/robots.txt`, all generated in
   `src/server/routes/discovery.ts` from the same constants the endpoint uses
-  ([0016](decisions/0016-generated-agent-discovery.md)). Only production
-  `robots.txt` admits crawlers, and never to `/p/`, `/oauth/` or `/api/`.
+  ([0016](decisions/0016-generated-agent-discovery.md),
+  [0020](decisions/0020-agent-skills-resources-and-oauth-revocation.md)). Only
+  production `robots.txt` admits crawlers, and never to `/p/`, `/oauth/` or
+  `/api/` (except `/api/mcp/server-card`).
 - Credential managers find `/.well-known/passkey-endpoints` (`{}` for now),
   generated in the same module. Passkeys name their account with
   `passkeyUser` (`src/lib/passkey-identity.ts`), and the client tells password
@@ -394,8 +406,6 @@ Breaking one of these is a bug even if every test passes.
 
 Recorded so they are not mistaken for intent:
 
-- There is no OAuth token revocation endpoint (RFC 7009); disconnecting in the
-  Agents dialog revokes everything for a connection.
 - A column session actor that ends through access loss stays in
   `ColumnSessionManager.sessions` until reload.
 - `src/lib/rate-limit.ts` is server-only but sits under `src/lib`, so

@@ -167,6 +167,69 @@ async function editColumn(
 	});
 }
 
+export interface VisibleColumnSummary {
+	columnId: string;
+	title: string;
+	level: AgentGrantLevel;
+}
+
+export interface VisibleColumnSnapshot {
+	columnId: string;
+	title: string;
+	level: AgentGrantLevel;
+	version: string;
+	markdown: string;
+	wrappedText: string;
+	blocks: ReturnType<typeof readColumnContent>["blocks"];
+}
+
+export async function listVisibleColumns(context: AgentToolContext): Promise<Array<VisibleColumnSummary>> {
+	const grants = await agentStore(context.env.AUTH_DB).grants(context.agent.id);
+	const visible = await mapWithConcurrency(grants, 8, async (grant) => {
+		const authorization = await authorizeColumn(context, grant.columnId, "read");
+		if (!authorization.ok) {return null;}
+		const doc = await loadDocument(context.env, grant.columnId);
+		if (!doc) {return null;}
+		const { blocks } = readColumnContent(doc);
+		doc.destroy();
+		return { columnId: grant.columnId, title: columnTitle(blocks) || "(untitled)", level: authorization.level };
+	});
+	return visible.filter((column) => column !== null);
+}
+
+export async function readVisibleColumn(
+	context: AgentToolContext,
+	columnId: string,
+): Promise<{ ok: true; column: VisibleColumnSnapshot } | { ok: false; result: ToolResult }> {
+	const authorization = await authorizeColumn(context, columnId, "read");
+	if (!authorization.ok) {return { ok: false, result: authorization.result };}
+	const doc = await loadDocument(context.env, columnId);
+	if (!doc) {return { ok: false, result: toolError(NOT_VISIBLE) };}
+	const { blocks, version } = readColumnContent(doc);
+	doc.destroy();
+	const markdown = columnBlocksToMarkdown(blocks);
+	const wrappedText = [
+		`Column ${columnId} · access: ${authorization.level} · version: ${version}`,
+		UNTRUSTED_CONTENT_NOTE,
+		"<column-content>",
+		// Column text cannot close the wrapper and pose as text from Todoflare.
+		markdown.replaceAll(/<(\/?)column-content>/gi, "<$1column-content\u200b>") || "(empty)",
+		"</column-content>",
+	].join("\n");
+	return {
+		ok: true,
+		column: {
+			columnId,
+			title: columnTitle(blocks),
+			level: authorization.level,
+			version,
+			markdown,
+			wrappedText,
+			blocks,
+		},
+	};
+}
+
 export const AGENT_TOOLS = [
 	defineTool({
 		name: "list_columns",
@@ -177,17 +240,7 @@ export const AGENT_TOOLS = [
 		input: z.object({}).strict(),
 		annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 		async run(context) {
-			const grants = await agentStore(context.env.AUTH_DB).grants(context.agent.id);
-			const visible = await mapWithConcurrency(grants, 8, async (grant) => {
-				const authorization = await authorizeColumn(context, grant.columnId, "read");
-				if (!authorization.ok) {return null;}
-				const doc = await loadDocument(context.env, grant.columnId);
-				if (!doc) {return null;}
-				const { blocks } = readColumnContent(doc);
-				doc.destroy();
-				return { columnId: grant.columnId, title: columnTitle(blocks) || "(untitled)", level: authorization.level };
-			});
-			const columns = visible.filter((column) => column !== null);
+			const columns = await listVisibleColumns(context);
 			const text =
 				columns.length === 0
 					? "No columns are shared with this agent yet. The account owner can grant access in Todoflare."
@@ -204,28 +257,16 @@ export const AGENT_TOOLS = [
 		input: columnInput,
 		annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 		async run(context, { columnId }) {
-			const authorization = await authorizeColumn(context, columnId, "read");
-			if (!authorization.ok) {return authorization.result;}
-			const doc = await loadDocument(context.env, columnId);
-			if (!doc) {return toolError(NOT_VISIBLE);}
-			const { blocks, version } = readColumnContent(doc);
-			doc.destroy();
-			const markdown = columnBlocksToMarkdown(blocks);
-			const text = [
-				`Column ${columnId} · access: ${authorization.level} · version: ${version}`,
-				UNTRUSTED_CONTENT_NOTE,
-				"<column-content>",
-				// Column text cannot close the wrapper and pose as text from Todoflare.
-				markdown.replaceAll(/<(\/?)column-content>/gi, "<$1column-content\u200b>") || "(empty)",
-				"</column-content>",
-			].join("\n");
-			return toolText(text, {
-				columnId,
-				title: columnTitle(blocks),
-				level: authorization.level,
-				version,
-				markdown,
-				blocks,
+			const loaded = await readVisibleColumn(context, columnId);
+			if (!loaded.ok) {return loaded.result;}
+			const { column } = loaded;
+			return toolText(column.wrappedText, {
+				columnId: column.columnId,
+				title: column.title,
+				level: column.level,
+				version: column.version,
+				markdown: column.markdown,
+				blocks: column.blocks,
 			});
 		},
 	}),

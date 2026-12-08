@@ -232,6 +232,32 @@ export function agentStore(db: D1Database) {
 		},
 
 		/**
+		 * RFC 7009 token revocation for an OAuth public client. Revoking an
+		 * access or refresh token revokes its OAuth connection and all sibling
+		 * tokens atomically; personal tokens and tokens belonging to other
+		 * clients are ignored without revealing whether they exist.
+		 */
+		async revokeByToken(token: string, clientId: string, now: number): Promise<boolean> {
+			if (!TOKEN_PATTERN.test(token) && !REFRESH_PATTERN.test(token)) {return false;}
+			const row = await db
+				.prepare(
+					`SELECT c."id" AS "connectionId"
+					 FROM "agent_token" t JOIN "agent_connection" c ON c."id" = t."connectionId"
+					 WHERE t."tokenHash" = ? AND t."kind" IN ('access', 'refresh')
+					   AND c."clientId" = ? AND c."revokedAt" IS NULL`,
+				)
+				.bind(await agentTokenHash(token), clientId)
+				.first<{ connectionId: string }>();
+			if (!row) {return false;}
+			await db.batch([
+				db.prepare(`UPDATE "agent_connection" SET "revokedAt" = ? WHERE "id" = ? AND "revokedAt" IS NULL`).bind(now, row.connectionId),
+				db.prepare(`DELETE FROM "agent_token" WHERE "connectionId" = ?`).bind(row.connectionId),
+				db.prepare(`DELETE FROM "agent_grant" WHERE "connectionId" = ?`).bind(row.connectionId),
+			]);
+			return true;
+		},
+
+		/**
 		 * Revocation deletes every token and grant in the same transaction as
 		 * marking the connection, so no lookup can observe a half-revoked agent.
 		 */

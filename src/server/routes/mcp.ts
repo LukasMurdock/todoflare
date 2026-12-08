@@ -4,6 +4,9 @@ import { checkRateLimit, RATE_LIMITS, resourceRateLimitKey } from "../../lib/rat
 import { shouldSkipRateLimit } from "../http/guards";
 import { JSON_RPC_ERRORS, MCP_LEGACY_PROTOCOL_VERSIONS, MCP_MODERN_PROTOCOL_VERSIONS, MCP_PROTOCOL_VERSIONS, META_SERVER_INFO, isModernMessage, jsonRpcError, jsonRpcMessageSchema, jsonRpcResult, negotiateLegacyProtocolVersion, validateModernRequest } from '../agent-access/mcp-protocol';
 import type { JsonRpcId, JsonRpcMessage } from '../agent-access/mcp-protocol';
+import { agentPromptDescriptors, renderAgentPrompt } from "../agent-access/prompts";
+import { AGENT_RESOURCE_TEMPLATES, listAgentResources, readAgentResource } from "../agent-access/resources";
+import { findAgentSkillByName, findAgentSkillByUri, listSkillManifests, skillManifest, SKILLS_EXTENSION } from "../agent-access/skills";
 import { agentStore } from "../agent-access/store";
 import { protectedResourceMetadataUrl } from "../oauth/authorization-server";
 import { agentToolDescriptors, callAgentTool } from '../agent-access/tools';
@@ -33,14 +36,30 @@ function unauthorized(origin: string, invalidToken: boolean): Response {
 	);
 }
 
-function rpc(body: unknown, status = 200): Response {
-	return Response.json(body, { status, headers: NO_STORE });
+function rpc(body: unknown, status = 200, protocolVersion?: string): Response {
+	return Response.json(body, {
+		status,
+		headers: protocolVersion ? { ...NO_STORE, "MCP-Protocol-Version": protocolVersion } : NO_STORE,
+	});
 }
 
 export const SERVER_INFO = { name: "todoflare", title: "Todoflare", version: BUILD_INFO.commit };
-export const CAPABILITIES = { tools: { listChanged: false } };
-/** Tools are the same for every agent; access is decided per call, never by listing. */
-const TOOL_LIST_CACHE = { ttlMs: 5 * 60 * 1000, cacheScope: "public" as const };
+export const CAPABILITIES = {
+	tools: { listChanged: false },
+	resources: { listChanged: false },
+	prompts: { listChanged: false },
+	extensions: { [SKILLS_EXTENSION]: { directoryRead: false } },
+};
+/** Tools, prompts and skills are the same for every agent; access is decided per call, never by listing. */
+const PUBLIC_CACHE = { ttlMs: 5 * 60 * 1000, cacheScope: "public" as const };
+const PRIVATE_CACHE = { ttlMs: 5 * 60 * 1000, cacheScope: "private" as const };
+
+async function resolveSkill(params: { uri?: unknown; name?: unknown } | undefined) {
+	const uri = typeof params?.uri === "string" ? params.uri.trim() : "";
+	const name = typeof params?.name === "string" ? params.name.trim() : "";
+	const skill = (uri ? findAgentSkillByUri(uri) : undefined) ?? (name ? findAgentSkillByName(name) : undefined);
+	return skill ? skillManifest(skill) : null;
+}
 
 type McpRequest = JsonRpcMessage & { id: JsonRpcId; method: string };
 
@@ -58,27 +77,53 @@ async function handleLegacy(protocolHeader: string | undefined, request: McpRequ
 			return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidRequest, `Unsupported MCP-Protocol-Version: ${protocolHeader}`), 400);
 		}
 	}
+	const version = method === "initialize" ? negotiateLegacyProtocolVersion(params?.protocolVersion) : protocolHeader;
 	switch (method) {
 		case "initialize":
 			return rpc(
 				jsonRpcResult(id, {
-					protocolVersion: negotiateLegacyProtocolVersion(params?.protocolVersion),
+					protocolVersion: version,
 					capabilities: CAPABILITIES,
 					serverInfo: SERVER_INFO,
 					instructions: SERVER_INSTRUCTIONS,
 				}),
+				200,
+				version,
 			);
 		case "ping":
-			return rpc(jsonRpcResult(id, {}));
+			return rpc(jsonRpcResult(id, {}), 200, version);
 		case "tools/list":
-			return rpc(jsonRpcResult(id, { tools: agentToolDescriptors() }));
+			return rpc(jsonRpcResult(id, { tools: agentToolDescriptors() }), 200, version);
 		case "tools/call": {
 			const result = await callAgentTool(context, params?.name, params?.arguments);
-			if (!result) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, `Unknown tool: ${String(params?.name)}`));}
-			return rpc(jsonRpcResult(id, result));
+			if (!result) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, `Unknown tool: ${String(params?.name)}`), 200, version);}
+			return rpc(jsonRpcResult(id, result), 200, version);
+		}
+		case "resources/list":
+			return rpc(jsonRpcResult(id, { resources: await listAgentResources(context) }), 200, version);
+		case "resources/templates/list":
+			return rpc(jsonRpcResult(id, { resourceTemplates: [...AGENT_RESOURCE_TEMPLATES] }), 200, version);
+		case "resources/read": {
+			const read = await readAgentResource(context, params?.uri);
+			if (!read.ok) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, read.message), 200, version);}
+			return rpc(jsonRpcResult(id, { contents: read.contents }), 200, version);
+		}
+		case "prompts/list":
+			return rpc(jsonRpcResult(id, { prompts: agentPromptDescriptors() }), 200, version);
+		case "prompts/get": {
+			const prompt = renderAgentPrompt(params?.name, params?.arguments);
+			if (!prompt.ok) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, prompt.message), 200, version);}
+			return rpc(jsonRpcResult(id, { description: prompt.description, messages: prompt.messages }), 200, version);
+		}
+		case "skills/list":
+			return rpc(jsonRpcResult(id, { skills: await listSkillManifests() }), 200, version);
+		case "skills/get": {
+			const skill = await resolveSkill(params);
+			if (!skill) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, "Unknown skill"), 200, version);}
+			return rpc(jsonRpcResult(id, { skill }), 200, version);
 		}
 		default:
-			return rpc(jsonRpcError(id, JSON_RPC_ERRORS.methodNotFound, `Method not found: ${method}`));
+			return rpc(jsonRpcError(id, JSON_RPC_ERRORS.methodNotFound, `Method not found: ${method}`), 200, version);
 	}
 }
 
@@ -89,26 +134,53 @@ async function handleModern(headers: Headers, request: McpRequest, context: Agen
 	if (!validation.ok) {return rpc(jsonRpcError(id, validation.code, validation.message, validation.data), validation.status);}
 
 	const complete = <T extends object>(result: T) =>
-		rpc(jsonRpcResult(id, { resultType: "complete", ...result, _meta: { [META_SERVER_INFO]: SERVER_INFO } }));
+		rpc(
+			jsonRpcResult(id, { resultType: "complete", ...result, _meta: { [META_SERVER_INFO]: SERVER_INFO } }),
+			200,
+			validation.protocolVersion,
+		);
 	switch (method) {
 		case "server/discover":
 			return complete({
 				supportedVersions: [...MCP_PROTOCOL_VERSIONS],
 				capabilities: CAPABILITIES,
 				instructions: SERVER_INSTRUCTIONS,
-				...TOOL_LIST_CACHE,
+				...PUBLIC_CACHE,
 			});
 		case "tools/list":
-			return complete({ tools: agentToolDescriptors(), ...TOOL_LIST_CACHE });
+			return complete({ tools: agentToolDescriptors(), ...PUBLIC_CACHE });
 		case "tools/call": {
 			const result = await callAgentTool(context, params?.name, params?.arguments);
-			if (!result) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, `Unknown tool: ${String(params?.name)}`), 400);}
+			if (!result) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, `Unknown tool: ${String(params?.name)}`), 400, validation.protocolVersion);}
 			return complete({ ...result });
+		}
+		case "resources/list":
+			return complete({ resources: await listAgentResources(context), ...PRIVATE_CACHE });
+		case "resources/templates/list":
+			return complete({ resourceTemplates: [...AGENT_RESOURCE_TEMPLATES], ...PUBLIC_CACHE });
+		case "resources/read": {
+			const read = await readAgentResource(context, params?.uri);
+			if (!read.ok) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, read.message), 400, validation.protocolVersion);}
+			return complete({ contents: read.contents });
+		}
+		case "prompts/list":
+			return complete({ prompts: agentPromptDescriptors(), ...PUBLIC_CACHE });
+		case "prompts/get": {
+			const prompt = renderAgentPrompt(params?.name, params?.arguments);
+			if (!prompt.ok) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, prompt.message), 400, validation.protocolVersion);}
+			return complete({ description: prompt.description, messages: prompt.messages });
+		}
+		case "skills/list":
+			return complete({ skills: await listSkillManifests(), ...PUBLIC_CACHE });
+		case "skills/get": {
+			const skill = await resolveSkill(params);
+			if (!skill) {return rpc(jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, "Unknown skill"), 400, validation.protocolVersion);}
+			return complete({ skill });
 		}
 		default:
 			// Modern servers answer unknown methods with 404, which distinguishes them
 			// from a legacy HTTP+SSE server's 404 by the JSON-RPC body.
-			return rpc(jsonRpcError(id, JSON_RPC_ERRORS.methodNotFound, `Method not found: ${method}`), 404);
+			return rpc(jsonRpcError(id, JSON_RPC_ERRORS.methodNotFound, `Method not found: ${method}`), 404, validation.protocolVersion);
 	}
 }
 

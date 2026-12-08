@@ -6,9 +6,9 @@ import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { API_ROUTES } from "../src/lib/api/routes";
 import { agentStore } from "../src/server/agent-access/store";
-import { isAllowedRedirectUri, oauthClients, redirectUriMatches, validateAuthorizationRequest } from '../src/server/oauth/authorization-server';
+import { createDnsScreenedMetadataFetcher, isAllowedRedirectUri, isForbiddenIpAddress, oauthClients, redirectUriMatches, validateAuthorizationRequest } from '../src/server/oauth/authorization-server';
 import type { MetadataFetcher } from '../src/server/oauth/authorization-server';
-import { BASE, callTool, listAgents, MCP_ERAS, withConnectionsAtGrantLimit } from "./helpers/agent-fixtures";
+import { BASE, callTool, createAgent, fetchWithEnv, listAgents, MCP_ERAS, withConnectionsAtGrantLimit } from "./helpers/agent-fixtures";
 import { createAccount, createColumn, headers } from "./helpers/metadata-fixtures";
 import { authorizeParams, base64Url, clientIp, ORIGIN, pkce, REDIRECT, register } from "./helpers/oauth-fixtures";
 
@@ -83,6 +83,8 @@ describe("OAuth discovery", () => {
 			issuer,
 			authorization_endpoint: `${ORIGIN}/oauth/authorize`,
 			token_endpoint: `${ORIGIN}/api/oauth/token`,
+			revocation_endpoint: `${ORIGIN}/api/oauth/revoke`,
+			revocation_endpoint_auth_methods_supported: ["none"],
 			registration_endpoint: `${ORIGIN}/api/oauth/register`,
 			code_challenge_methods_supported: ["S256"],
 			token_endpoint_auth_methods_supported: ["none"],
@@ -430,5 +432,90 @@ describe("Client ID Metadata Documents", () => {
 			Date.now() + 60 * 60 * 1000,
 		);
 		expect(validation).toMatchObject({ ok: true, request: { client: { clientId: CLIENT_ID, name: "Example Client" }, redirectUri: REDIRECT } });
+	});
+
+	it("screens DNS A/AAAA answers via DoH and fails closed on private or mixed results", async () => {
+		expect(isForbiddenIpAddress("127.0.0.1")).toBe(true);
+		expect(isForbiddenIpAddress("10.0.0.1")).toBe(true);
+		expect(isForbiddenIpAddress("100.64.0.1")).toBe(true);
+		expect(isForbiddenIpAddress("::1")).toBe(true);
+		expect(isForbiddenIpAddress("::ffff:192.168.1.5")).toBe(true);
+		expect(isForbiddenIpAddress("fc00::1")).toBe(true);
+		expect(isForbiddenIpAddress("fe80::1")).toBe(true);
+		expect(isForbiddenIpAddress("93.184.216.34")).toBe(false);
+		expect(isForbiddenIpAddress("2606:2800:220:1:248:1893:25c8:1946")).toBe(false);
+
+		const publicStub = createDnsScreenedMetadataFetcher(async (url) => {
+			if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
+				const type = new URL(url).searchParams.get("type");
+				return Response.json({ Status: 0, Answer: type === "A" ? [{ type: 1, data: "93.184.216.34" }] : [] });
+			}
+			return Response.json(document);
+		});
+		const allowed = await publicStub(CLIENT_ID, {});
+		expect(allowed.status).toBe(200);
+
+		const mixedStub = createDnsScreenedMetadataFetcher(async (url) => {
+			if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
+				const type = new URL(url).searchParams.get("type");
+				return Response.json({
+					Status: 0,
+					Answer: type === "A" ? [{ type: 1, data: "93.184.216.34" }] : [{ type: 28, data: "::1" }],
+				});
+			}
+			return Response.json(document);
+		});
+		await expect(mixedStub(CLIENT_ID, {})).rejects.toThrow(/reserved address/);
+		await expect(publicStub("https://client.example:8443/metadata.json", {})).rejects.toThrow(/default port/);
+		await expect(publicStub("https://agent.test/metadata.json", {})).rejects.toThrow(/public HTTPS/);
+	});
+});
+
+async function revokeToken(form: Record<string, string>, readOnly = false) {
+	const request = new Request(`${BASE}${API_ROUTES.oauthRevoke.path}`, {
+		method: "POST",
+		headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://other.example", "CF-Connecting-IP": clientIp() },
+		body: new URLSearchParams(form).toString(),
+	});
+	return readOnly ? fetchWithEnv(request, { READ_ONLY_MODE: "true" }) : SELF.fetch(request);
+}
+
+describe("RFC 7009 token revocation", () => {
+
+	it("revokes an OAuth connection by access token and blocks subsequent MCP and refresh calls", async () => {
+		const flow = await approved("read");
+		const issued = await exchange(flow);
+		const accessToken = String(issued.body.access_token);
+		const refreshToken = String(issued.body.refresh_token);
+
+		expect((await callTool(accessToken, "list_columns")).status).toBe(200);
+		const revoked = await revokeToken({ client_id: flow.clientId, token: accessToken });
+		expect(revoked.status).toBe(200);
+		expect(revoked.headers.get("Access-Control-Allow-Origin")).toBe("*");
+
+		expect((await callTool(accessToken, "list_columns")).status).toBe(401);
+		const refreshAttempt = await token({ grant_type: "refresh_token", client_id: flow.clientId, refresh_token: refreshToken });
+		expect(refreshAttempt.status).toBe(400);
+		expect(await listAgents(flow.person.id)).toHaveLength(0);
+	});
+
+	it("revokes by refresh token even in read-only mode, and ignores wrong clients or personal tokens", async () => {
+		const flow = await approved("read");
+		const issued = await exchange(flow);
+		const accessToken = String(issued.body.access_token);
+		const refreshToken = String(issued.body.refresh_token);
+		const personal = await createAgent(flow.person.id, "Personal");
+
+		// Wrong client_id gets 200 per RFC 7009 but leaves the connection intact.
+		expect((await revokeToken({ client_id: "tfc_otherclient", token: refreshToken })).status).toBe(200);
+		expect((await callTool(accessToken, "list_columns")).status).toBe(200);
+
+		// Personal tokens are never revocable through the public OAuth endpoint.
+		expect((await revokeToken({ client_id: flow.clientId, token: personal.token })).status).toBe(200);
+		expect((await callTool(personal.token, "list_columns")).status).toBe(200);
+
+		// Matching client revokes cleanly even in READ_ONLY_MODE.
+		expect((await revokeToken({ client_id: flow.clientId, token: refreshToken }, true)).status).toBe(200);
+		expect((await callTool(accessToken, "list_columns")).status).toBe(401);
 	});
 });

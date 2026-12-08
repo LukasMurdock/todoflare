@@ -61,11 +61,13 @@ pnpm verify         # the full gate CI runs: adds Playwright and host tests
 ## Connecting an agent
 
 Signed in, open **Account menu → Agents** and follow the steps for your app.
-Claude.ai, ChatGPT and other OAuth clients add
-`https://todo.tamesystems.org/api/mcp` as a connector and choose columns on a
-consent page; Claude Code uses a personal token from the dialog. Access can be
-changed or revoked at any time, and agent edits can be undone from the
-column's agent menu. See [agent access](docs/proposals/agent-access.md).
+Claude.ai, ChatGPT, Codex, Cursor, VS Code and other OAuth clients connect to
+`https://todo.tamesystems.org/api/mcp` and choose columns on a consent page;
+Claude Code and scripts can also use a personal token from the dialog. Install
+the Todoflare Agent Skill with `npx skills add https://todo.tamesystems.org`
+or load it directly over MCP via `skills/list`. Access can be changed or
+revoked at any time, and agent edits can be undone from the column's agent
+menu. See [agent access](docs/proposals/agent-access.md).
 
 ## Deployment
 

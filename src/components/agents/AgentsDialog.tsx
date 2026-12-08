@@ -1,6 +1,6 @@
 import { useCurrentMinute } from "@/hooks/use-current-minute";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Bot, Check, ChevronRight, Copy, Download, ExternalLink, Globe, KeyRound, MessageCircle, Terminal } from "lucide-react";
+import { ArrowLeft, Bot, Check, ChevronRight, Code2, Copy, Download, ExternalLink, Globe, KeyRound, MessageCircle, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,12 +22,12 @@ interface AgentsDialogProps {
 }
 
 /** The apps the dialog has instructions for. Token apps get a token; OAuth apps sign in themselves. */
-type AgentApp = "claude-code" | "claude-ai" | "chatgpt" | "other";
-type OAuthApp = "claude-ai" | "chatgpt";
+type AgentApp = "claude-code" | "codex" | "cursor" | "vscode" | "claude-ai" | "chatgpt" | "other";
+type OAuthApp = "claude-ai" | "chatgpt" | "codex" | "cursor" | "vscode";
 type TokenApp = Exclude<AgentApp, OAuthApp>;
 
 function isOAuthApp(app: AgentApp): app is OAuthApp {
-	return app === "claude-ai" || app === "chatgpt";
+	return app === "claude-ai" || app === "chatgpt" || app === "codex" || app === "cursor" || app === "vscode";
 }
 
 type View =
@@ -37,6 +37,9 @@ type View =
 
 const APPS: Array<{ app: AgentApp; title: string; detail: string; icon: typeof Bot; defaultName: string }> = [
 	{ app: "claude-code", title: "Claude Code", detail: "The coding agent in your terminal", icon: Terminal, defaultName: "Claude Code" },
+	{ app: "codex", title: "Codex", detail: "Connect with OAuth in ~/.codex/config.toml", icon: Terminal, defaultName: "Codex" },
+	{ app: "cursor", title: "Cursor", detail: "Add Todoflare to .cursor/mcp.json with OAuth", icon: Code2, defaultName: "Cursor" },
+	{ app: "vscode", title: "VS Code", detail: "Add Todoflare to .vscode/mcp.json with OAuth", icon: Code2, defaultName: "VS Code" },
 	{ app: "claude-ai", title: "Claude.ai", detail: "Add Todoflare as a connector in Claude on the web", icon: Globe, defaultName: "Claude" },
 	{ app: "chatgpt", title: "ChatGPT", detail: "Add Todoflare as a custom MCP server in ChatGPT", icon: MessageCircle, defaultName: "ChatGPT" },
 	{ app: "other", title: "Another app or script", detail: "Anything that takes an MCP server address and a token", icon: KeyRound, defaultName: "My agent" },
@@ -71,6 +74,44 @@ function relative(timestamp: number | null, now: number): string {
 /** The command that adds Todoflare to Claude Code for every folder, not only the current one. */
 export function claudeCodeCommand(endpoint: string, token: string): string {
 	return `claude mcp add --scope user --transport http todoflare ${endpoint} --header "Authorization: Bearer ${token}"`;
+}
+
+/** Command to install Todoflare's Agent Skill from /.well-known/agent-skills/index.json. */
+export function skillsInstallCommand(origin: string): string {
+	return `npx skills add ${origin}`;
+}
+
+export interface CodingClientSnippet {
+	title: string;
+	file: string;
+	code: string;
+	followUp: string;
+}
+
+export function codingClientSnippet(app: "codex" | "cursor" | "vscode", endpoint: string): CodingClientSnippet {
+	switch (app) {
+		case "codex":
+			return {
+				title: "Connect Codex",
+				file: "~/.codex/config.toml",
+				code: `[mcp_servers.todoflare]\nurl = "${endpoint}"`,
+				followUp: "Run `codex mcp login todoflare`, sign in, and choose which columns Codex can use.",
+			};
+		case "cursor":
+			return {
+				title: "Connect Cursor",
+				file: ".cursor/mcp.json",
+				code: JSON.stringify({ mcpServers: { todoflare: { url: endpoint } } }, null, 2),
+				followUp: "Open Cursor MCP settings, click Connect on Todoflare, and choose which columns it can use.",
+			};
+		case "vscode":
+			return {
+				title: "Connect VS Code",
+				file: ".vscode/mcp.json",
+				code: JSON.stringify({ servers: { todoflare: { type: "http", url: endpoint } } }, null, 2),
+				followUp: "Start the Todoflare MCP server in VS Code, finish OAuth sign-in, and choose which columns it can use.",
+			};
+	}
 }
 
 function useCopied() {
@@ -213,6 +254,8 @@ function OpenAgentsDialog({ accountId, open, onOpenChange }: AgentsDialogProps) 
 						<ClaudeAiSetup endpoint={endpoint} onBack={() => go({ kind: "home" })} />
 					) : view.kind === "setup" && view.app === "chatgpt" ? (
 						<ChatGptSetup endpoint={endpoint} onBack={() => go({ kind: "home" })} />
+					) : view.kind === "setup" && (view.app === "codex" || view.app === "cursor" || view.app === "vscode") ? (
+						<CodingClientSetup app={view.app} endpoint={endpoint} onBack={() => go({ kind: "home" })} />
 					) : tokenApp ? (
 						<TokenSetup
 							key={tokenApp}
@@ -498,6 +541,9 @@ function TokenConnected({ view, endpoint, onDone }: { view: Extract<View, { kind
 					<Step number={3} title={<>Start Claude Code with <code className="rounded bg-muted px-1 font-mono text-[0.95em]">claude</code> and ask it to use Todoflare</>}>
 						<p className="text-xs text-muted-foreground">For example: “List my Todoflare columns” or “Add ‘Buy stamps’ to my Errands column”.</p>
 					</Step>
+					<Step number={4} title="Optional: install the Todoflare Agent Skill">
+						<CommandBlock value={skillsInstallCommand(new URL(endpoint).origin)} label="Agent Skills command" />
+					</Step>
 				</ol>
 			) : (
 				<ol>
@@ -514,6 +560,33 @@ function TokenConnected({ view, endpoint, onDone }: { view: Extract<View, { kind
 			)}
 			<div className="flex justify-end">
 				<Button onClick={onDone}>Done</Button>
+			</div>
+		</section>
+	);
+}
+
+function CodingClientSetup({ app, endpoint, onBack }: { app: "codex" | "cursor" | "vscode"; endpoint: string; onBack: () => void }) {
+	const config = codingClientSnippet(app, endpoint);
+	const siteOrigin = new URL(endpoint).origin;
+	return (
+		<section className="space-y-4">
+			<BackButton onClick={onBack} />
+			<h3 className="text-[15px] font-semibold tracking-[-0.01em]">{config.title}</h3>
+			<ol>
+				<Step number={1} title={<>Add Todoflare to <code className="rounded bg-muted px-1 font-mono text-[0.95em]">{config.file}</code></>}>
+					<CopyField value={config.code} label={`${config.file} config`} />
+				</Step>
+				<Step number={2} title={config.followUp}>
+					<p className="text-xs text-muted-foreground">You’ll see it under Connected agents here and can change its columns or disconnect at any time.</p>
+				</Step>
+				<Step number={3} title="Optional: install the Todoflare Agent Skill">
+					<CommandBlock value={skillsInstallCommand(siteOrigin)} label="Agent Skills command" />
+				</Step>
+			</ol>
+			<div className="sticky bottom-0 -mx-6 -mb-6 flex justify-end border-t border-border/60 bg-background/95 px-6 py-3 backdrop-blur-md">
+				<Button variant="outline" onClick={onBack}>
+					Done
+				</Button>
 			</div>
 		</section>
 	);

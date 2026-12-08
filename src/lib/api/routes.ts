@@ -41,10 +41,15 @@ export const API_ROUTES = {
 	llmsTxt: { method: "GET", path: "/llms.txt" },
 	ogVideo: { method: "GET", path: "/og.mp4" },
 	mcpServerCard: { method: "GET", path: "/.well-known/mcp/server-card.json" },
+	mcpServerCardAlias: { method: "GET", path: "/api/mcp/server-card" },
+	aiCatalog: { method: "GET", path: "/.well-known/ai-catalog.json" },
+	agentSkillsIndex: { method: "GET", path: "/.well-known/agent-skills/index.json" },
+	agentSkillFile: { method: "GET", path: "/.well-known/agent-skills/:name/SKILL.md" },
 	apiCatalog: { method: "GET", path: "/.well-known/api-catalog" },
 	passkeyEndpoints: { method: "GET", path: "/.well-known/passkey-endpoints" },
 	oauthRegister: { method: "POST", path: "/api/oauth/register" },
 	oauthToken: { method: "POST", path: "/api/oauth/token" },
+	oauthRevoke: { method: "POST", path: "/api/oauth/revoke" },
 	describeAuthorization: { method: "GET", path: "/api/oauth/authorization" },
 	decideAuthorization: { method: "POST", path: "/api/oauth/authorization" },
 	clock: { method: "GET", path: "/api/clock" },
@@ -71,7 +76,11 @@ export const PUBLIC_PAGE_PATH = "/p/:publicId";
 export const OAUTH_AUTHORIZE_PAGE_PATH = "/oauth/authorize";
 
 /** Endpoints OAuth clients call from other origins (browser-based MCP clients). */
-export const CROSS_ORIGIN_API_PATHS: ReadonlyArray<string> = [API_ROUTES.oauthToken.path, API_ROUTES.oauthRegister.path];
+export const CROSS_ORIGIN_API_PATHS: ReadonlyArray<string> = [
+	API_ROUTES.oauthToken.path,
+	API_ROUTES.oauthRegister.path,
+	API_ROUTES.oauthRevoke.path,
+];
 
 type RouteParams<P extends string> =
 	P extends `${string}:${infer Name}/${infer Rest}`

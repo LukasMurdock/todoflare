@@ -8,6 +8,7 @@ const SAMPLE_PARAMS = new Map(Object.entries({
 	publicId: "x7Km9p2N",
 	agentId: "agt_AAAAAAAAAAAAAAAAAAAAAA",
 	changeId: "chg_AAAAAAAAAAAAAAAAAAAAAA",
+	name: "todoflare-columns",
 }));
 
 const declaredRoutes = [

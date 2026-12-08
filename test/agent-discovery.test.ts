@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { API_ROUTES } from "../src/lib/api/routes";
 import { agentToolDescriptors } from "../src/server/agent-access/tools";
 import { llmsTxt, robotsTxt } from "../src/server/routes/discovery";
-import { BASE } from "./helpers/agent-fixtures";
+import { BASE, fetchWithEnv } from "./helpers/agent-fixtures";
 
 function fetchRoute(route: { path: string }) {
 	return SELF.fetch(`${BASE}${route.path}`);
@@ -32,6 +32,7 @@ describe("robots.txt", () => {
 				"Content-Signal: search=yes, ai-input=yes, ai-train=no",
 				"Allow: /$",
 				"Allow: /llms.txt",
+				"Allow: /api/mcp/server-card",
 				"Allow: /.well-known/",
 				"Disallow: /p/",
 				"Disallow: /oauth/authorize",
@@ -59,6 +60,8 @@ describe("llms.txt", () => {
 		expect(text).toContain(`(${BASE}/api/mcp)`);
 		expect(text).toContain(`(${BASE}/.well-known/oauth-protected-resource/api/mcp)`);
 		expect(text).toContain(`(${BASE}/.well-known/mcp/server-card.json)`);
+		expect(text).toContain(`(${BASE}/.well-known/agent-skills/index.json)`);
+		expect(text).toContain(`npx skills add ${BASE}`);
 		for (const tool of agentToolDescriptors()) {expect(text).toContain(`\`${tool.name}\``);}
 	});
 
@@ -99,9 +102,72 @@ describe("API catalog", () => {
 		expect(linkset[0]).toMatchObject({ anchor: `${BASE}/.well-known/api-catalog`, item: [{ href: `${BASE}/api/mcp` }] });
 		expect(linkset[1]).toMatchObject({
 			anchor: `${BASE}/api/mcp`,
-			"service-desc": [{ href: `${BASE}/.well-known/mcp/server-card.json` }],
+			"service-desc": expect.arrayContaining([
+				expect.objectContaining({ href: `${BASE}/.well-known/mcp/server-card.json` }),
+				expect.objectContaining({ href: `${BASE}/api/mcp/server-card` }),
+				expect.objectContaining({ href: `${BASE}/.well-known/agent-skills/index.json` }),
+			]),
 			"service-doc": [{ href: `${BASE}/llms.txt` }],
 			"service-meta": [{ href: `${BASE}/.well-known/oauth-protected-resource/api/mcp` }],
 		});
+	});
+});
+
+describe("SEP-2127 alias, AI Catalog and Agent Skills discovery", () => {
+	it("serves the same MCP server card at /api/mcp/server-card with skills metadata", async () => {
+		const canonical = await (await fetchRoute(API_ROUTES.mcpServerCard)).json<{
+			_meta?: { "io.modelcontextprotocol/skills"?: { directoryRead: boolean; index: string } };
+		}>();
+		const alias = await fetchRoute(API_ROUTES.mcpServerCardAlias);
+		expect(alias.status).toBe(200);
+		expect(await alias.json()).toEqual(canonical);
+		expect(canonical._meta).toMatchObject({
+			"io.modelcontextprotocol/skills": {
+				directoryRead: false,
+				index: `${BASE}/.well-known/agent-skills/index.json`,
+			},
+		});
+	});
+
+	it("publishes an ARD v1.0 AI catalog linking the server card and skills index", async () => {
+		const response = await fetchRoute(API_ROUTES.aiCatalog);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("Content-Type")).toContain("application/ai-catalog+json");
+		const catalog = await response.json<{ specVersion: string; entries: Array<{ type: string; url: string }> }>();
+		expect(catalog.specVersion).toBe("1.0");
+		expect(catalog.entries).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ type: "application/mcp-server-card+json", url: `${BASE}/.well-known/mcp/server-card.json` }),
+				expect.objectContaining({ type: "application/agent-skills-index+json", url: `${BASE}/.well-known/agent-skills/index.json` }),
+			]),
+		);
+	});
+
+	it("publishes Agent Skills Discovery v0.2.0 with matching SHA-256 digests", async () => {
+		const indexRes = await fetchRoute(API_ROUTES.agentSkillsIndex);
+		expect(indexRes.status).toBe(200);
+		expect(indexRes.headers.get("Content-Type")).toContain("application/agent-skills-index+json");
+		const index = await indexRes.json<{
+			$schema: string;
+			skills: Array<{ name: string; type: string; url: string; digest: string }>;
+		}>();
+		expect(index.$schema).toBe("https://schemas.agentskills.io/discovery/0.2.0/schema.json");
+		expect(index.skills.length).toBeGreaterThanOrEqual(1);
+		const [skill] = index.skills;
+		expect(skill).toMatchObject({
+			name: "todoflare-columns",
+			type: "skill-md",
+			url: `${BASE}/.well-known/agent-skills/todoflare-columns/SKILL.md`,
+		});
+		const fileRes = await SELF.fetch(skill.url);
+		expect(fileRes.status).toBe(200);
+		expect(fileRes.headers.get("Content-Type")).toBe("text/markdown; charset=utf-8");
+		const markdown = await fileRes.text();
+		const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(markdown));
+		const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+		expect(skill.digest).toBe(`sha256:${hex}`);
+
+		expect((await SELF.fetch(`${BASE}/.well-known/agent-skills/nonexistent/SKILL.md`)).status).toBe(404);
+		expect((await fetchWithEnv(new Request(`${BASE}${API_ROUTES.agentSkillsIndex.path}`), { AGENT_ACCESS_ENABLED: "false" })).status).toBe(404);
 	});
 });

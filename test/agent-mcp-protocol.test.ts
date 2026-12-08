@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 // Protocol conformance against the official MCP TypeScript SDK client, plus
 // the transport rules a stateless JSON-only server must follow.
 import { SELF } from "cloudflare:test";
@@ -133,7 +133,7 @@ describe("MCP transport rules", () => {
 			});
 		expect((await post("[]")).status).toBe(400);
 		expect(((await (await post("{")).json<{ error: { code: number } }>())).error.code).toBe(-32_700);
-		expect((await mcp(token, "resources/list")).body).toMatchObject({ error: { code: -32_601 } });
+		expect((await mcp(token, "not/a_method")).body).toMatchObject({ error: { code: -32_601 } });
 		expect((await mcp(token, "tools/call", { name: "share_column", arguments: {} })).body).toMatchObject({ error: { code: -32_602 } });
 	});
 
@@ -282,7 +282,7 @@ describe("MCP 2026-07-28", () => {
 
 	it("answers unknown and removed methods with 404", async () => {
 		const { token } = await grantedAgent();
-		for (const method of ["resources/list", "ping", "logging/setLevel"]) {
+		for (const method of ["ping", "logging/setLevel", "not/a_method"]) {
 			const response = await mcp(token, method, {}, modern);
 			expect(response, method).toMatchObject({ status: 404, body: { error: { code: -32_601 } } });
 		}
@@ -307,5 +307,89 @@ describe("MCP 2026-07-28", () => {
 		const response = await mcp(token, "tools/list", {}, { ...modern, headers: { "Mcp-Session-Id": "abc" } });
 		expect(response.status).toBe(200);
 		expect(response.headers.get("Mcp-Session-Id")).toBeNull();
+		expect(response.headers.get("MCP-Protocol-Version")).toBe(MODERN_VERSION);
+	});
+});
+
+describe("MCP resources, prompts, and SEP-2640 skills (dual-era)", () => {
+	const resourceListSchema = z.array(z.object({ uri: z.string() }));
+	const contentListSchema = z.array(z.object({ text: z.string(), mimeType: z.string() }));
+	const promptListSchema = z.array(z.object({ name: z.string() }));
+	const promptMessagesSchema = z.array(z.object({ content: z.object({ text: z.string() }) }));
+	const skillManifestSchema = z.object({
+		uri: z.string(),
+		frontmatter: z.object({ name: z.string(), description: z.string() }),
+		resources: z.array(z.object({ uri: z.string(), digest: z.string(), size: z.number() })),
+	});
+
+	it.each(["legacy", "modern"] as const)("serves authorized resources, templates, prompts, and skills in %s era", async (era) => {
+		const { owner, columnId, token } = await grantedAgent();
+		const hiddenColumnId = await createColumn(owner.id);
+		const opts = { era };
+
+		const listedResources = await mcp(token, "resources/list", {}, opts);
+		expect(listedResources.status).toBe(200);
+		const resources = resourceListSchema.parse(listedResources.body?.result?.resources);
+		expect(resources.map((entry) => entry.uri)).toEqual(
+			expect.arrayContaining([
+				"todoflare://columns",
+				`todoflare://columns/${columnId}`,
+				"skill://todoflare/todoflare-columns/SKILL.md",
+			]),
+		);
+		expect(resources.map((entry) => entry.uri)).not.toContain(`todoflare://columns/${hiddenColumnId}`);
+
+		const templates = await mcp(token, "resources/templates/list", {}, opts);
+		expect(templates.status).toBe(200);
+		expect(templates.body?.result?.resourceTemplates).toEqual([
+			expect.objectContaining({ uriTemplate: "todoflare://columns/{columnId}" }),
+		]);
+
+		const readList = await mcp(token, "resources/read", { uri: "todoflare://columns" }, opts);
+		expect(readList.status).toBe(200);
+		const listContents = contentListSchema.parse(readList.body?.result?.contents);
+		expect(listContents[0]?.mimeType).toBe("application/json");
+		expect(JSON.parse(listContents[0].text)).toEqual({
+			columns: [{ columnId, title: "Launch", level: "append" }],
+		});
+
+		const readColumn = await mcp(token, "resources/read", { uri: `todoflare://columns/${columnId}` }, opts);
+		expect(readColumn.status).toBe(200);
+		const colContents = contentListSchema.parse(readColumn.body?.result?.contents);
+		expect(colContents[0]?.text).toContain("<column-content>");
+		expect(colContents[0]?.text).toContain("Write the post ^todoaaaaaa");
+
+		const deniedColumn = await mcp(token, "resources/read", { uri: `todoflare://columns/${hiddenColumnId}` }, opts);
+		expect(deniedColumn.body?.error).toMatchObject({ code: -32_602 });
+
+		const prompts = await mcp(token, "prompts/list", {}, opts);
+		expect(prompts.status).toBe(200);
+		const promptList = promptListSchema.parse(prompts.body?.result?.prompts);
+		expect(promptList.map((entry) => entry.name)).toEqual(["review_board", "triage_column", "clean_up_column"]);
+
+		const gotPrompt = await mcp(token, "prompts/get", { name: "triage_column", arguments: { columnId } }, opts);
+		expect(gotPrompt.status).toBe(200);
+		const messages = promptMessagesSchema.parse(gotPrompt.body?.result?.messages);
+		expect(messages[0]?.content.text).toContain(columnId);
+
+		const skills = await mcp(token, "skills/list", {}, opts);
+		expect(skills.status).toBe(200);
+		const skillEntries = z.array(skillManifestSchema).parse(skills.body?.result?.skills);
+		expect(skillEntries[0]?.frontmatter.name).toBe("todoflare-columns");
+
+		const gotSkill = await mcp(token, "skills/get", { uri: skillEntries[0].uri }, opts);
+		expect(gotSkill.status).toBe(200);
+		expect(gotSkill.body?.result?.skill).toEqual(skillEntries[0]);
+
+		const readSkill = await mcp(token, "resources/read", { uri: skillEntries[0].uri }, opts);
+		expect(readSkill.status).toBe(200);
+		const skillContents = contentListSchema.parse(readSkill.body?.result?.contents);
+		expect(skillContents[0]?.mimeType).toBe("text/markdown");
+
+		// SEP-2640 digest must match /.well-known/agent-skills/index.json byte for byte.
+		const webIndex = await (
+			await SELF.fetch(`${BASE}${API_ROUTES.agentSkillsIndex.path}`)
+		).json<{ skills: Array<{ name: string; digest: string }> }>();
+		expect(skillEntries[0]?.resources[0]?.digest).toBe(webIndex.skills[0]?.digest);
 	});
 });
