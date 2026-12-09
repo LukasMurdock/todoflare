@@ -14,5 +14,5 @@ export default defineConfig({
 	},
 	env: cloudflare.env,
 	overrides: [{ files: ["scripts/**", "design-capture/**", "packages/board/build-css.mjs", "src/index.tsx"], rules: { "no-console": "off" } }],
-	ignorePatterns: [...cloudflare.ignorePatterns, "repos/", ".wrangler/", "dist/", "test-results/", "playwright-report/"],
+	ignorePatterns: [...cloudflare.ignorePatterns, "repos/", ".wrangler/", ".cloudflare/", "dist/", "test-results/", "playwright-report/"],
 });

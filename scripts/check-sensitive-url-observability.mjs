@@ -1,37 +1,35 @@
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
-const source = await readFile(path.join(repositoryRoot, "wrangler.jsonc"), "utf8");
-const withoutComments = source
-	.replaceAll(/\/\*[\s\S]*?\*\//g, "")
-	.replaceAll(/^\s*\/\/.*$/gm, "")
-	.replaceAll(/,\s*([}\]])/g, "$1");
-const config = JSON.parse(withoutComments);
+const configModule = await import(pathToFileURL(path.join(repositoryRoot, "cloudflare.config.ts")).href);
+const configExport = configModule.default;
+
+async function resolveConfig(mode) {
+	return typeof configExport === "function"
+		? await configExport({ mode, isPreview: false })
+		: await configExport;
+}
 
 function assertSafeObservability(value, label) {
-	const logs = value?.observability?.logs;
-	const traces = value?.observability?.traces;
+	const logs = value?.worker?.observability?.logs;
+	const traces = value?.worker?.observability?.traces;
 	if (
 		logs?.enabled !== false ||
-		logs?.invocation_logs !== false ||
+		logs?.invocationLogs !== false ||
 		logs?.persist !== false ||
-		logs?.head_sampling_rate !== 0 ||
+		logs?.headSamplingRate !== 0 ||
 		traces?.enabled !== false ||
 		traces?.persist !== false ||
-		traces?.head_sampling_rate !== 0
+		traces?.headSamplingRate !== 0
 	) {
 		throw new Error(`${label} must keep request logging and tracing disabled`);
 	}
 }
 
-assertSafeObservability(config, "wrangler.jsonc");
-for (const [name, environment] of Object.entries(config.env ?? {})) {
-	assertSafeObservability(
-		{ observability: environment.observability ?? config.observability },
-		`wrangler.jsonc env.${name}`,
-	);
-}
+assertSafeObservability(await resolveConfig("production"), "cloudflare.config.ts (production)");
+assertSafeObservability(await resolveConfig("staging"), "cloudflare.config.ts (staging)");
 
 const sourceRoot = path.join(repositoryRoot, "src");
 const sourceEntries = await readdir(sourceRoot, { recursive: true, withFileTypes: true });

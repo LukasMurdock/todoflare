@@ -168,7 +168,7 @@ try {
   const rollbackData = await api('/api/account/export');
   console.log('Staging recovery drill: rehearsing rollback to the frozen release.');
   await new Promise((resolve, reject) => {
-    const child = spawn('./node_modules/.bin/wrangler', ['versions', 'deploy', `${frozenVersion}@100`, '--name', 'todoflare-staging', '--yes'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn('./node_modules/.bin/cf', ['workers', 'deployments', 'create', '--worker', 'todoflare-staging', '--strategy', 'percentage', '--versions', JSON.stringify([{ version_id: frozenVersion, percentage: 100 }])], { stdio: ['ignore', 'ignore', 'pipe'] });
     let errors = ''; child.stderr.on('data', chunk => { errors += chunk; });
     child.on('exit', code => code === 0 ? resolve() : reject(new Error(`Staging rollback failed: ${errors}`)));
   });

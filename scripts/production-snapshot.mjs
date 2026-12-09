@@ -17,7 +17,7 @@ async function download(key) {
  return payload;
 }
 export async function captureProductionSnapshot() {
- const inventory = spawnSync('./node_modules/.bin/wrangler', ['kv', 'key', 'list', '--namespace-id', 'b2a26a39720746e2b67d8a07ee1a2d68', '--remote'], { encoding: 'utf8' });
+ const inventory = spawnSync('./node_modules/.bin/cf', ['kv', 'keys', 'list', '--namespace-id', 'b2a26a39720746e2b67d8a07ee1a2d68'], { encoding: 'utf8' });
  assert.equal(inventory.status, 0, 'Remote account inventory unavailable');
  const ids = JSON.parse(inventory.stdout).filter(key => /^account:\d{16}$/.test(key.name)).map(key => key.name.slice(8)).sort();
  assert(ids.length > 0, 'Production inventory is unexpectedly empty');

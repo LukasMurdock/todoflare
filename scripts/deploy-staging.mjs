@@ -1,23 +1,29 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 assert(process.argv.slice(2).every(arg => ['--freeze', '--check'].includes(arg)), 'Unknown staging deploy argument');
 const freeze = process.argv.includes('--freeze');
-const configPath = 'dist/todoflare_prod/wrangler.json';
-const c = JSON.parse(await readFile(configPath, 'utf8'));
+const rootConfigPath = '.cloudflare/output/v1/config.json';
+const configPath = '.cloudflare/output/v1/workers/default/worker.config.json';
+const rootConfig = JSON.parse(await readFile(rootConfigPath, 'utf8'));
+const originalWorkerConfigText = await readFile(configPath, 'utf8');
+const c = JSON.parse(originalWorkerConfigText);
 assert.equal(c.name, 'todoflare-staging');
-assert.equal(c.account_id, '8818a1fbe40a0fdc63ec6ab52cb62e3b');
-for (const binding of ['kv_namespaces', 'd1_databases', 'r2_buckets']) {assert.equal(c[binding].length, 1);}
-assert.equal(c.vars.ENVIRONMENT, 'staging');
-assert.equal(c.vars.AUTH_ORIGIN, 'https://staging.todo.tamesystems.org');
-assert.equal(c.vars.AUTH_RP_ID, 'staging.todo.tamesystems.org');
-assert.equal(c.kv_namespaces[0].id, '000084374c0d46949985ce0331cd67bd');
-assert.equal(c.d1_databases[0].database_id, 'b978ef4f-261e-45ba-bba0-c008136e51ef');
-assert.equal(c.r2_buckets[0].bucket_name, 'todoflare-backups-staging');
-assert.deepEqual(c.routes, [{ pattern: 'staging.todo.tamesystems.org', custom_domain: true }]);
-assert(!c.vars.AUTH_TEST_BYPASS && !c.vars.RATE_LIMIT_DISABLED);
-assert(c.durable_objects.bindings.every(b => !b.script_name));
+assert.equal(rootConfig.settings?.accountId, '8818a1fbe40a0fdc63ec6ab52cb62e3b');
+assert.equal(c.env.ENVIRONMENT?.value, 'staging');
+assert.equal(c.env.AUTH_ORIGIN?.value, 'https://staging.todo.tamesystems.org');
+assert.equal(c.env.AUTH_RP_ID?.value, 'staging.todo.tamesystems.org');
+assert.equal(c.env.ACCOUNTS?.type, 'kv');
+assert.equal(c.env.ACCOUNTS?.id, '000084374c0d46949985ce0331cd67bd');
+assert.equal(c.env.AUTH_DB?.type, 'd1');
+assert.equal(c.env.AUTH_DB?.id, 'b978ef4f-261e-45ba-bba0-c008136e51ef');
+assert.equal(c.env.BACKUPS?.type, 'r2');
+assert.equal(c.env.BACKUPS?.name, 'todoflare-backups-staging');
+assert.deepEqual(c.domains, ['staging.todo.tamesystems.org']);
+assert(!c.env.AUTH_TEST_BYPASS && !c.env.RATE_LIMIT_DISABLED);
+const doBindings = Object.values(c.env).filter(b => b?.type === 'durable-object');
+assert(doBindings.length === 5 && doBindings.every(b => b.worker === 'todoflare-staging'));
 // Require our production-mode staging build provenance, written after a fresh build.
 const stamp = JSON.parse(await readFile('dist/staging-build.json', 'utf8'));
 assert.equal(stamp.environment, 'staging');
@@ -31,5 +37,16 @@ if (process.argv.includes('--check')) {
   process.exit(0);
 }
 console.log(`Deploying isolated staging (${freeze ? 'frozen' : 'writable'}).`);
-const result = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', configPath, '--var', `READ_ONLY_MODE:${freeze}`], { stdio: 'inherit' });
-process.exit(result.status ?? 1);
+try {
+  if (freeze) {
+    const frozenConfig = structuredClone(c);
+    frozenConfig.env.READ_ONLY_MODE = { type: 'text', value: 'true' };
+    await writeFile(configPath, JSON.stringify(frozenConfig));
+  }
+  const result = spawnSync('pnpm', ['exec', 'cf', 'deploy', '--prebuilt', '--mode', 'staging'], { stdio: 'inherit' });
+  process.exitCode = result.status ?? 1;
+} finally {
+  if (freeze) {
+    await writeFile(configPath, originalWorkerConfigText);
+  }
+}

@@ -171,8 +171,9 @@ async function startIsolatedServer() {
 	// Uses the exact same isolated .wrangler/e2e-state lifecycle as `pnpm e2e:serve`,
 	// on an ephemeral port so it never collides with a running dev/e2e server.
 	runSyncPnpm(["e2e:reset-state"]);
-	execFileSync("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "AUTH_DB", "--local", "--persist-to", ".wrangler/e2e-state"], {
+	execFileSync("pnpm", ["exec", "cf", "d1", "migrations", "apply", "6314b61f-579a-474b-88dc-df715faff5fc", "--local", "--dir", "migrations", "--persist-to", ".wrangler/e2e-state"], {
 		cwd: ROOT,
+		env: { ...process.env, CI: "true" },
 		stdio: "pipe",
 	});
 	const port = await getFreePort();

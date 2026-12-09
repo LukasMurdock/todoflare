@@ -6,6 +6,7 @@ dist
 
 # Cloudflare
 .wrangler
+.cloudflare/
 .dev.vars*
 
 # IDE

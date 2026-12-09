@@ -1,4 +1,5 @@
 packages:
+  - .
   - packages/*
   - examples/minimal
 allowBuilds:
@@ -7,3 +8,14 @@ allowBuilds:
   workerd: true
 minimumReleaseAgeExclude:
   - '@interfere/landmines@0.3.1'
+  - 'cf@1.0.0'
+  - '@cloudflare/build-output-utils@1.0.0'
+  - '@cloudflare/config@1.0.0'
+  - '@cloudflare/runtime-types@1.0.0'
+  - '@cloudflare/runtime-types@1.0.1'
+  - '@cloudflare/vite-plugin@2.0.0'
+  - '@cloudflare/vite-plugin@2.0.1'
+  - '@cloudflare/vitest-plugin@1.11.1'
+  - 'miniflare@5.20261207.0'
+  - 'miniflare@5.20261207.1'
+  - 'workerd@1.20261207.1'

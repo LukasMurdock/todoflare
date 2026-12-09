@@ -3,8 +3,8 @@
   "type": "module",
   "packageManager": "pnpm@12.23.0",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "cf dev",
+    "build": "cf build",
     "preview": "vite preview",
     "test": "vitest",
     "test:run": "vitest run",
@@ -17,7 +17,7 @@
     "capture:ui": "node design-capture/cli.mjs",
     "capture:ui:all": "node design-capture/cli.mjs --themes light,dark --viewports desktop,mobile",
     "e2e:reset-state": "node scripts/reset-e2e-state.mjs",
-    "e2e:serve": "pnpm e2e:reset-state && wrangler d1 migrations apply AUTH_DB --local --persist-to .wrangler/e2e-state && TODOFLARE_E2E=true vite preview --host 127.0.0.1 --port 4173",
+    "e2e:serve": "pnpm e2e:reset-state && CI=true cf d1 migrations apply 6314b61f-579a-474b-88dc-df715faff5fc --local --dir migrations --persist-to .wrangler/e2e-state && TODOFLARE_E2E=true vite preview --host 127.0.0.1 --port 4173",
     "typecheck": "tsc --noEmit",
     "typecheck:test": "tsc --noEmit -p test/tsconfig.json",
     "typecheck:examples": "tsc -p packages/board && tsc -p examples/minimal",
@@ -37,12 +37,12 @@
     "backup:create": "node scripts/backup-admin.mjs create",
     "backup:restore": "node scripts/backup-admin.mjs restore",
     "backup:restore-account": "node scripts/backup-admin.mjs restore-account",
-    "auth:migrate:local": "wrangler d1 migrations apply AUTH_DB --local",
-    "auth:migrate:remote": "wrangler d1 migrations apply AUTH_DB --remote",
+    "auth:migrate:local": "cf d1 migrations apply 6314b61f-579a-474b-88dc-df715faff5fc --local --dir migrations",
+    "auth:migrate:remote": "cf d1 migrations apply 6314b61f-579a-474b-88dc-df715faff5fc --dir migrations",
     "deploy": "pnpm check:sensitive-url-observability && pnpm build:production && node scripts/deploy-production.mjs",
     "build:staging": "node scripts/build-staging.mjs",
     "deploy:staging": "pnpm check:sensitive-url-observability && pnpm build:staging && node scripts/deploy-staging.mjs",
-    "auth:migrate:staging": "wrangler d1 migrations apply AUTH_DB --remote --env staging",
+    "auth:migrate:staging": "cf d1 migrations apply b978ef4f-261e-45ba-bba0-c008136e51ef --dir migrations",
     "test:staging": "node scripts/staging-drill.mjs",
     "test:staging:auth": "TODOFLARE_PASSKEY_ORIGIN=https://staging.todo.tamesystems.org playwright test --config playwright.staging.config.ts",
     "test:staging:agents": "playwright test --config playwright.staging-agents.config.ts",
@@ -96,8 +96,8 @@
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "^0.2.0",
-    "@cloudflare/vite-plugin": "^1.70.1",
-    "@cloudflare/vitest-plugin": "^1.9.1",
+    "@cloudflare/vite-plugin": "^2.0.1",
+    "@cloudflare/vitest-plugin": "^1.11.1",
     "@cloudflare/workers-types": "^5.20261123.1",
     "@interfere/landmines": "0.3.1",
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -107,6 +107,7 @@
     "@types/react-dom": "^19.3.0",
     "@typescript-eslint/parser": "8.74.0",
     "@typescript/native": "npm:typescript@^7.0.2",
+    "cf": "1.0.0",
     "eslint": "^10.15.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "fake-indexeddb": "^6.2.8",
@@ -114,7 +115,6 @@
     "tsrs": "7.1.0-beta.tsrs5",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vite": "^8.3.8",
-    "vitest": "~5.1.1",
-    "wrangler": "^4.167.0"
+    "vitest": "~5.1.1"
   }
 }

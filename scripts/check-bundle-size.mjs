@@ -1,6 +1,6 @@
 // Fails when the client JavaScript grows past its budget.
 //
-// Usage: node scripts/check-bundle-size.mjs [ASSETS_DIR]   (default dist/client/assets)
+// Usage: node scripts/check-bundle-size.mjs [ASSETS_DIR]   (default .cloudflare/output/v1/workers/default/assets/assets)
 //
 // Baseline before the embeddable board: 421.9 KiB gzip. After excluding the
 // unused Yjs providers: 385.4 KiB. React 19.3, zod 4.6 and Plate 53.3 (slate)
@@ -34,7 +34,7 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 
 const BUDGET_GZIP_KIB = 468;
-const dir = process.argv[2] ?? "dist/client/assets";
+const dir = process.argv[2] ?? ".cloudflare/output/v1/workers/default/assets/assets";
 const files = readdirSync(dir).filter((file) => file.endsWith(".js"));
 if (files.length === 0) {throw new Error(`No JavaScript in ${dir}; build first.`);}
 const total = files.reduce((sum, file) => sum + gzipSync(readFileSync(path.join(dir, file))).length, 0) / 1024;

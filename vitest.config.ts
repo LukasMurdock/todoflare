@@ -9,7 +9,7 @@ const authMigrations = await readD1Migrations("./migrations");
 export default defineConfig({
 	plugins: [
 		cloudflareTest({
-			wrangler: { configPath: "./wrangler.jsonc" },
+			config: true,
 			miniflare: {
 				// Vitest probes node:inspector during test startup.
 				compatibilityFlags: ["nodejs_compat", "enable_nodejs_inspector_module"],

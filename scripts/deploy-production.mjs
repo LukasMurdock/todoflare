@@ -1,27 +1,34 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 assert(process.argv.slice(2).every(arg => ['--freeze', '--check'].includes(arg)), 'Unknown production deploy argument');
 const freeze = process.argv.includes('--freeze');
-const configPath = 'dist/todoflare_prod/wrangler.json';
-const c = JSON.parse(await readFile(configPath, 'utf8'));
+const rootConfigPath = '.cloudflare/output/v1/config.json';
+const configPath = '.cloudflare/output/v1/workers/default/worker.config.json';
+const workerBundlePath = '.cloudflare/output/v1/workers/default/bundle/index.js';
+const rootConfig = JSON.parse(await readFile(rootConfigPath, 'utf8'));
+const originalWorkerConfigText = await readFile(configPath, 'utf8');
+const c = JSON.parse(originalWorkerConfigText);
 assert.equal(c.name, 'todoflare-prod');
-assert.equal(c.account_id, '8818a1fbe40a0fdc63ec6ab52cb62e3b');
-for (const binding of ['kv_namespaces', 'd1_databases', 'r2_buckets']) {assert.equal(c[binding].length, 1);}
-assert.equal(c.vars.ENVIRONMENT, 'production');
-assert.equal(c.vars.AUTH_ORIGIN, 'https://todo.tamesystems.org');
-assert.equal(c.vars.AUTH_RP_ID, 'todo.tamesystems.org');
-assert.equal(c.kv_namespaces[0].id, 'b2a26a39720746e2b67d8a07ee1a2d68');
-assert.equal(c.d1_databases[0].database_id, '6314b61f-579a-474b-88dc-df715faff5fc');
-assert.equal(c.r2_buckets[0].bucket_name, 'todoflare-backups');
-assert.deepEqual(c.routes, [{ pattern: 'todo.tamesystems.org', custom_domain: true }]);
-assert.equal(c.vars.AUTO_BACKUP_ENABLED, 'true');
-assert(!c.vars.LEGACY_ACCOUNT_MIGRATION_ENABLED);
-const workerSource = await readFile('dist/todoflare_prod/index.js', 'utf8');
+assert.equal(rootConfig.settings?.accountId, '8818a1fbe40a0fdc63ec6ab52cb62e3b');
+assert.equal(c.env.ENVIRONMENT?.value, 'production');
+assert.equal(c.env.AUTH_ORIGIN?.value, 'https://todo.tamesystems.org');
+assert.equal(c.env.AUTH_RP_ID?.value, 'todo.tamesystems.org');
+assert.equal(c.env.ACCOUNTS?.type, 'kv');
+assert.equal(c.env.ACCOUNTS?.id, 'b2a26a39720746e2b67d8a07ee1a2d68');
+assert.equal(c.env.AUTH_DB?.type, 'd1');
+assert.equal(c.env.AUTH_DB?.id, '6314b61f-579a-474b-88dc-df715faff5fc');
+assert.equal(c.env.BACKUPS?.type, 'r2');
+assert.equal(c.env.BACKUPS?.name, 'todoflare-backups');
+assert.deepEqual(c.domains, ['todo.tamesystems.org']);
+assert.equal(c.env.AUTO_BACKUP_ENABLED?.value, 'true');
+assert(!c.env.LEGACY_ACCOUNT_MIGRATION_ENABLED);
+const workerSource = await readFile(workerBundlePath, 'utf8');
 assert(!workerSource.includes('/api/admin/staging/'));
-assert(!c.vars.AUTH_TEST_BYPASS && !c.vars.RATE_LIMIT_DISABLED);
-assert(c.durable_objects.bindings.every(b => !b.script_name));
+assert(!c.env.AUTH_TEST_BYPASS && !c.env.RATE_LIMIT_DISABLED);
+const doBindings = Object.values(c.env).filter(b => b?.type === 'durable-object');
+assert(doBindings.length === 5 && doBindings.every(b => b.worker === 'todoflare-prod'));
 // Require our production-mode production build provenance, written after a fresh build.
 const stamp = JSON.parse(await readFile('dist/production-build.json', 'utf8'));
 assert.equal(stamp.environment, 'production');
@@ -39,9 +46,20 @@ if (!freeze) {
  assert.equal(checkpoint.verified, true);
  assert.deepEqual(checkpoint.buildHashes, stamp.hashes, 'Verified build artifacts changed');
  assert.equal(checkpoint.configHash, stamp.hashes[configPath]);
- assert.equal(checkpoint.workerHash, stamp.hashes['dist/todoflare_prod/index.js']);
+ assert.equal(checkpoint.workerHash, stamp.hashes[workerBundlePath]);
  assert(Date.now() - checkpoint.verifiedAt < 60 * 60 * 1000, 'Production verification is stale');
 }
 console.log(`Deploying production (${freeze ? 'frozen' : 'writable'}).`);
-const result = spawnSync('pnpm', ['exec', 'wrangler', 'deploy', '--config', configPath, '--var', `READ_ONLY_MODE:${freeze}`], { stdio: 'inherit' });
-process.exit(result.status ?? 1);
+try {
+  if (freeze) {
+    const frozenConfig = structuredClone(c);
+    frozenConfig.env.READ_ONLY_MODE = { type: 'text', value: 'true' };
+    await writeFile(configPath, JSON.stringify(frozenConfig));
+  }
+  const result = spawnSync('pnpm', ['exec', 'cf', 'deploy', '--prebuilt'], { stdio: 'inherit' });
+  process.exitCode = result.status ?? 1;
+} finally {
+  if (freeze) {
+    await writeFile(configPath, originalWorkerConfigText);
+  }
+}

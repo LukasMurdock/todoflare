@@ -58,7 +58,7 @@ if (frozen) {
  const directory = '/Users/lukasmurdock/Documents/Todoflare Recovery/releases';
  await mkdir(directory, { recursive: true, mode: 0o700 });
  await writeFile(`${directory}/${Date.now()}-verified.json`, independent, { mode: 0o600 });
- const checkpoint = { verified: true, verifiedAt: Date.now(), accountCount: Object.keys(after.accounts).length, columnCount: Object.keys(after.columns).length, buildHashes: stamp.hashes, configHash: stamp.hashes['dist/todoflare_prod/wrangler.json'], workerHash: stamp.hashes['dist/todoflare_prod/index.js'], snapshotSha256: createHash('sha256').update(independent).digest('hex') };
+ const checkpoint = { verified: true, verifiedAt: Date.now(), accountCount: Object.keys(after.accounts).length, columnCount: Object.keys(after.columns).length, buildHashes: stamp.hashes, configHash: stamp.hashes['.cloudflare/output/v1/workers/default/worker.config.json'], workerHash: stamp.hashes['.cloudflare/output/v1/workers/default/bundle/index.js'], snapshotSha256: createHash('sha256').update(independent).digest('hex') };
  await writeFile('.wrangler/production-release-checkpoint.json', JSON.stringify(checkpoint, null, 2));
 }
 console.log({ frozen, accountsPreserved: Object.keys(after.accounts).length, documentsPreserved: Object.keys(after.columns).length, credentialsPreserved: true, legacyLoginRemoved: true, automaticBackupsEnabled: true });
